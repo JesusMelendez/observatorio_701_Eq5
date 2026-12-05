@@ -27,9 +27,18 @@ def cargar_datos():
     with open("data/capa_zona_metro_valle2026.geojson.json", "r", encoding="utf-8") as f:
         zmvm_geo = json.load(f)
     denue = pd.read_parquet("data/denue.parquet")
-    return zmvm_geo, denue
+    
+    # Precalcular orden de estados (menor a mayor registros: Morelos/Hidalgo primero)
+    estados_ordenados = denue["entidad"].dropna().value_counts(ascending=True).index.tolist()
+    
+    # Precalcular catálogo {estado: ["Todos los municipios", ...]} una sola vez en caché
+    catalogo_mun = {
+        ent: ["Todos los municipios"] + sorted(grp["municipio"].dropna().unique().tolist())
+        for ent, grp in denue.groupby("entidad", sort=False)
+    }
+    return zmvm_geo, denue, estados_ordenados, catalogo_mun
 
-zmvm_geo, df_denue = cargar_datos()
+zmvm_geo, df_denue, estados_ordenados, catalogo_mun = cargar_datos()
 
 # Sidebar institucional UNRC
 with st.sidebar:
@@ -57,32 +66,35 @@ tab_mapa, tab_enasic, tab_enut, tab_politica = st.tabs([
 with tab_mapa:
     col_f1, col_f2 = st.columns(2)
     with col_f1:
-        estados_disp = sorted(df_denue["entidad"].dropna().unique())
-        estados_sel = st.multiselect("Estado", estados_disp, default=estados_disp)
-    
-    # Filtramos primero por los estados seleccionados para obtener solo sus municipios
-    df_por_estado = df_denue[df_denue["entidad"].isin(estados_sel)]
+        estado_sel = st.selectbox(
+            "Estado", 
+            options=estados_ordenados, 
+            index=0  # Inicia automáticamente en el de menor volumen (Morelos o Hidalgo)
+        )
     
     with col_f2:
-        municipios_disp = sorted(df_por_estado["municipio"].dropna().unique())
-        municipios_sel = st.multiselect(
-            "Municipio (vacío = todos)", 
-            municipios_disp, 
-            default=[]
+        municipios_disp = catalogo_mun.get(estado_sel, ["Todos los municipios"])
+        municipio_sel = st.selectbox(
+            "Municipio / Alcaldía", 
+            options=municipios_disp, 
+            index=0
         )
 
-    # Si el usuario eligió municipios específicos, filtramos; si lo dejó vacío, mostramos todos los del estado
-    if municipios_sel:
-        df_filt = df_por_estado[df_por_estado["municipio"].isin(municipios_sel)].copy()
+    # Filtrado directo uno a uno
+    if municipio_sel != "Todos los municipios":
+        df_filt = df_denue[
+            (df_denue["entidad"] == estado_sel) & 
+            (df_denue["municipio"] == municipio_sel)
+        ].copy()
+        zoom_mapa = 12.2
     else:
-        df_filt = df_por_estado.copy()
+        df_filt = df_denue[df_denue["entidad"] == estado_sel].copy()
+        zoom_mapa = 10.2
 
-    # c1, c2, c3, c4 = st.columns(3)
     c1, c2, c3 = st.columns(3)
     c1.metric("Establecimientos visibles", f"{len(df_filt):,}")
     c2.metric("Oferta Fija", f"{(df_filt['tipoUniEco'] == 'Fijo').sum():,}")
     c3.metric("Oferta Semifija", f"{(df_filt['tipoUniEco'] == 'Semifijo').sum():,}")
-    # c4.metric("Capacidad Proxy (personal)", f"{int(df_filt['capacidad_proxy'].sum()):,}")
 
     df_filt["color"] = df_filt["tipoUniEco"].map({
         "Fijo": [106, 27, 42, 200],
@@ -106,17 +118,24 @@ with tab_mapa:
         get_position="[longitud, latitud]",
         get_fill_color="color",
         get_radius=120,
-        radius_min_pixels=3,
+        radius_min_pixels=4,
         radius_max_pixels=12,
         pickable=True,
     )
 
+    lat_centro = float(df_filt["latitud"].mean()) if not df_filt.empty else 19.4326
+    lon_centro = float(df_filt["longitud"].mean()) if not df_filt.empty else -99.1332
+
     st.pydeck_chart(pdk.Deck(
         map_style="https://basemaps.cartocdn.com/gl/positron-gl-style/style.json",
-        initial_view_state=pdk.ViewState(latitude=19.4326, longitude=-99.1332, zoom=9.2),
+        initial_view_state=pdk.ViewState(
+            latitude=lat_centro, 
+            longitude=lon_centro, 
+            zoom=zoom_mapa
+        ),
         layers=[capa_zmvm, capa_denue],
         tooltip={
-            "html": "<b>{nom_estab}</b><br/>Tipo: {tipoUniEco} ({nombre_act})<br/>Personal aprox.: {per_ocu}",
+            "html": "<b>{nom_estab}</b><br/>Municipio: {municipio}<br/>Tipo: {tipoUniEco} ({nombre_act})<br/>Personal aprox.: {per_ocu}",
             "style": {"backgroundColor": "#6A1B2A", "color": "white"}
         }
     ))
@@ -134,9 +153,9 @@ with tab_enasic:
     
     st.markdown("""
     **Indicadores programados en este panel (`EnasicGold`):**
-    * **Brecha de recepción efectiva (0–5 y 6–11 años):** Demanda potencial frente a recepción real por entidad (CDMX / Edomex).
-    * **Penalización laboral por cuidados:** Condición de actividad (`COND_AEE`) de personas cuidadoras principales por sexo.
-    * **Precariedad y prestaciones (`TPOB_CUI`):** Acceso a servicio médico, AFORE/SAR, vacaciones y guardería según cuidado remunerado vs. no remunerado.
+- **Brecha de recepción efectiva (0–5 y 6–11 años):** Demanda potencial frente a recepción real por entidad (CDMX / Edomex).
+- **Penalización laboral por cuidados:** Condición de actividad (`COND_AEE`) de personas cuidadoras principales por sexo.
+- **Precariedad y prestaciones (`TPOB_CUI`):** Acceso a servicio médico, AFORE/SAR, vacaciones y guardería según cuidado remunerado vs. no remunerado.
     """)
 
 # --- PESTAÑA 3: ENUT 2024 (ESTRUCTURA PREPARADA) ---
@@ -151,9 +170,9 @@ with tab_enut:
 
     st.markdown("""
     **Indicadores programados en este panel (`EnutGold`):**
-    * **Tiempo de cuidado directo (0–5 años):** Comparativa con cuidados pasivos (`CON_CP`) vs. sin cuidados pasivos (`SIN_CP`).
-    * **Desagregación territorial:** Comparativa Ciudad de México vs. Estado de México y resto del país.
-    * **Tensión trabajo remunerado vs. cuidado:** Horas semanales según condición de actividad económica.
+- **Tiempo de cuidado directo (0–5 años):** Comparativa con cuidados pasivos (`CON_CP`) vs. sin cuidados pasivos (`SIN_CP`).
+- **Desagregación territorial:** Comparativa Ciudad de México vs. Estado de México y resto del país.
+- **Tensión trabajo remunerado vs. cuidado:** Horas semanales según condición de actividad económica.
     """)
 
 # --- PESTAÑA 4: POLÍTICA PÚBLICA Y VALOR COMPARTIDO ---
@@ -163,7 +182,7 @@ with tab_politica:
     **Hallazgo central:** La existencia física de guarderías o estancias privadas en una celda H3 no garantiza el acceso para hogares en alta marginación.
     
     **Propuesta de intervención:**
-    1. **Focalización territorial:** Identificar hexágonos críticos (`alta marginación CONAPO + bajo acceso público 2SFCA + alta carga femenina`).
-    2. **Instrumento de política pública:** Extender el esquema de vales locales **MERCOMUNA** (CDMX) para subsidiar servicios de cuidado infantil en estancias certificadas y redes comunitarias.
-    3. **Sustento socioeconómico (SHCP / CEPEP):** Monetización mediante costo de reemplazo especialista (SINCO 5222: $80 MXN/hora), con punto de equilibrio en **1,176 horas liberadas/mes** (TSD 10%).
+1. **Focalización territorial:** Identificar hexágonos críticos (`alta marginación CONAPO + bajo acceso público 2SFCA + alta carga femenina`).
+2. **Instrumento de política pública:** Extender el esquema de vales locales **MERCOMUNA** (CDMX) para subsidiar servicios de cuidado infantil en estancias certificadas y redes comunitarias.
+3. **Sustento socioeconómico (SHCP / CEPEP):** Monetización mediante costo de reemplazo especialista (SINCO 5222: $80 MXN/hora), con punto de equilibrio en **1,176 horas liberadas/mes** (TSD 10%).
     """)
