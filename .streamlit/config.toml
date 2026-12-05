@@ -1,0 +1,6 @@
+[theme]
+primaryColor = "#6A1B2A"               # Guinda institucional UNRC
+backgroundColor = "#FFFFFF"            # Fondo blanco limpio para contraste de mapas
+secondaryBackgroundColor = "#F7F4F5"   # Gris-rosado muy tenue para el sidebar y tarjetas
+textColor = "#1F1F1F"                  # Texto oscuro legible
+font = "sans serif"
